@@ -2,7 +2,7 @@
 
 ***Bot gồm những thành phần nào, khởi động theo thứ tự nào, nạp cấu hình ra sao và một task mirror/leech đi qua những bước nào — dành cho người sửa code hoặc merge từ upstream.***
 
-**Last updated:** 2026-12-27 · verified against [`b1cd159`](https://github.com/tansautn/tele-leech-bot/commit/b1cd159ec31a17ad8ccb534039e71e8f2e09da6c)
+**Last updated:** 2026-12-27 · verified against [`cf0cbc2`](https://github.com/tansautn/tele-leech-bot/commit/cf0cbc239918cc10d5dddf84ac149911eb0cd2bd)
 
 > [!NOTE]
 > **Bot là MỘT process asyncio điều phối, việc tải nặng giao cho daemon local.**
@@ -22,7 +22,7 @@
 | Cyan | MongoDB, thư mục `downloads/` | Đọc / ghi state |
 | Hồng | Dịch vụ ngoài (Telegram, Google Drive, Rclone remote) | — |
 | Cam | — | Dispatch: bot giao việc cho daemon |
-| Đỏ | Queue (node viền đỏ = **CẦN FIX**) | Callback / polling tiến độ (nét đứt) |
+| Đỏ | Queue | Callback / polling tiến độ (nét đứt) |
 | Tím | — | Upload kết quả ra ngoài |
 
 ## Mục lục
@@ -221,14 +221,14 @@ sequenceDiagram
 
     rect rgba(37,99,235,0.16)
         Note over P,C: Import bot/__init__.py
-        P->>P: uvloop, ENABLED_MODULES, dict global
+        P->>P: uvloop, load_dotenv, ENABLED_MODULES
     end
     rect rgba(202,138,4,0.16)
         Note over P,DB: Nạp cấu hình
-        P->>C: Config.load()
+        P->>C: Config.load() (config.py, .env, env)
         P->>S: load_settings()
         S->>DB: deployConfig, settings.*, users, rss
-        DB-->>C: load_dict(settings.config) khi config.py không đổi
+        DB-->>C: load_dict(settings.config) khi deploy config không đổi
     end
     rect rgba(22,163,74,0.16)
         Note over P,D: Kết nối
@@ -256,39 +256,51 @@ sequenceDiagram
 
 ## 4. Nạp cấu hình
 
+- **Một nơi lưu default values: [@config.py](../config.py)** — chỉ phép gán literal, không import, không secret. `.env` và env var đè lên theo lớp.
+
+| Lớp (thấp → cao) | Nguồn | Ghi chú |
+|---|---|---|
+| 1 | Thuộc tính class `Config` | Schema + kiểu của mọi key |
+| 2 | `config.py` (tracked) | Default của project — sửa default ở đây |
+| 3 | `.env` (gitignored) | Secret + giá trị riêng mỗi deploy. Nạp bằng `load_dotenv(override=False)` |
+| 4 | Env var của process | systemd / supervisor / shell — thắng `.env` |
+| 5 | MongoDB `settings.config` | Override từ `/bsetting`, CHỈ áp khi lớp 2–4 không đổi so với lần trước |
+
 ```mermaid
 graph TD
     S["Config.load()"]
-    Q1{"import config<br/>thành công?"}
-    MOD["_load_from_module()<br/>chỉ thuộc tính của config.py"]
-    ENV["_load_from_env()<br/>mọi key Config từ env var"]
+    MOD["_load_from_module()<br/>default từ config.py"]
+    DOT["_load_dotenv()<br/>.env → os.environ"]
+    ENV["_load_from_env()<br/>env var đè lên"]
     V["_validate_required_config()"]
     Q2{"DATABASE_URL?"}
-    Q3{"config.py có nội dung<br/>và khác deployConfig?"}
+    Q3{"get_deploy_config()<br/>khác deployConfig?"}
     W["Ghi deployConfig mới<br/>bỏ qua override cũ"]
     L["load_dict(settings.config)<br/>áp override từ /bsetting"]
     SV["save_settings()<br/>Config.get_all() → settings.config"]
     RUN["Bot chạy với Config"]
     BS["/bsetting"]
     SET["Config.set() + database.update_config()"]
-    F1["config.py + .env"]
-    F2["env var của process"]
+    F1["config.py"]
+    F2[".env"]
+    F3["env var của process"]
     DB[("MongoDB settings.*")]
 
-    %% 0-1 nguồn cấu hình (yellow)
-    F1 -- "4 key bắt buộc" --> MOD
-    F2 --> ENV
-    %% 2-13 luồng nạp (blue)
-    S --> Q1
-    Q1 -- "có" --> MOD
-    Q1 -- "không" --> ENV
-    MOD --> V
+    %% 0-2 nguồn cấu hình (yellow)
+    F1 --> MOD
+    F2 --> DOT
+    F3 --> ENV
+    %% 3-11 luồng nạp (blue)
+    S --> MOD
+    MOD --> DOT
+    DOT --> ENV
     ENV --> V
     V --> Q2
     Q2 -- "không" --> RUN
     Q2 -- "có" --> Q3
     Q3 -- "có" --> W
     Q3 -- "không" --> L
+    %% 12-13 (blue)
     W --> SV
     L --> SV
     %% 14-15 ghi / đọc state (cyan)
@@ -304,27 +316,26 @@ graph TD
     classDef cfg fill:#fef9c3,stroke:#a16207,color:#422006
     classDef store fill:#cffafe,stroke:#0e7490,color:#083344
     classDef user fill:#f1f5f9,stroke:#475569,color:#0f172a
-    classDef bug fill:#fee2e2,stroke:#b91c1c,stroke-width:3px,color:#450a0a
-    class S,Q1,ENV,V,Q2,Q3,W,L,SV,RUN,SET core
-    class F1,F2 cfg
+    class S,MOD,DOT,ENV,V,Q2,Q3,W,L,SV,RUN,SET core
+    class F1,F2,F3 cfg
     class DB store
     class BS user
-    class MOD bug
-    linkStyle 0,1 stroke:#ca8a04,stroke-width:2px
-    linkStyle 2,3,4,5,6,7,8,9,10,11,12,13 stroke:#2563eb,stroke-width:2px
+    linkStyle 0,1,2 stroke:#ca8a04,stroke-width:2px
+    linkStyle 3,4,5,6,7,8,9,10,11 stroke:#2563eb,stroke-width:2px
+    linkStyle 12,13 stroke:#2563eb,stroke-width:2px
     linkStyle 14,15 stroke:#0891b2,stroke-width:2px
     linkStyle 16 stroke:#2563eb,stroke-width:2px
     linkStyle 17,18 stroke:#64748b,stroke-width:1.5px
 ```
 
-- **Chỉ MỘT nguồn được đọc, không merge.** Có `config.py` → env var bị bỏ qua hoàn toàn.
-- **CẦN FIX — `config.py` chặn key tuỳ chọn.** [@config.py](../config.py) đang được track và chỉ khai báo `BOT_TOKEN`, `OWNER_ID`, `TELEGRAM_API`, `TELEGRAM_HASH`.
-  - `_load_from_module()` chỉ lặp qua thuộc tính của module → `DATABASE_URL`, `SUDO_USERS`, `AUTHORIZED_CHATS`… trong `.env` không bao giờ vào `Config`.
-  - Đã xác minh bằng cách chạy `Config.load()` với env var `DATABASE_URL`, `SUDO_USERS` được set: cả hai vẫn rỗng.
-  - _Hướng sửa:_ `config.py` lặp qua mọi key của `Config` và đọc `getenv`, hoặc `Config.load()` gọi `_load_from_env()` sau `_load_from_module()` cho key module không khai báo.
-- **CẦN XÁC NHẬN — `deployConfig` chứa object không serialize được.** `load_settings()` ghi `vars(config)` vào MongoDB, gồm cả `getenv`, `path`, `load_dotenv` mà `config.py` import.
-  Chỉ xảy ra khi `DATABASE_URL` thực sự được nạp (hiện bị chặn bởi lỗi trên). Chưa chạy được với MongoDB thật để xác nhận.
-- **Override `/bsetting` sống qua restart khi:** có MongoDB VÀ `config.py` không đổi. Đổi `config.py` → `deployConfig` mới → override cũ bị `save_settings()` ghi đè.
+- **Giá trị "unset"** = `None` hoặc chuỗi rỗng → không đè lớp dưới. `False`, `0`, `[]`, `{}` là giá trị thật và được áp.
+  - Hệ quả: không thể xoá trắng một default khác rỗng bằng `KEY=""` trong `.env` — sửa trong `config.py`.
+- **`get_deploy_config()`** — snapshot các key được lớp 2–4 set (đã đổi kiểu). [@startup.py](../bot/core/startup.py) `load_settings()` so snapshot này với `deployConfig` trong MongoDB.
+  - Đổi `config.py`, `.env` hoặc env var → snapshot đổi → ghi `deployConfig` mới, override `/bsetting` cũ KHÔNG được áp, rồi `save_settings()` ghi đè `settings.config`.
+  - Không đổi → override `/bsetting` được áp lên trên.
+- **`ENABLED_MODULES`** đọc trong [@bot/\_\_init\_\_.py](../bot/__init__.py) lúc import — file này gọi `load_dotenv` trước, nên nhận cả `.env` lẫn env var (không đọc từ `config.py`).
+- [@scripts/update.py](../scripts/update.py) dùng cùng thứ tự `config.py` → `.env` → env cho `BOT_TOKEN`, `DATABASE_URL`, `UPSTREAM_*`.
+- Test: [@test_config_loading.py](../tests/test_config_loading.py).
 
 ## 5. Pipeline một task
 
@@ -443,8 +454,11 @@ stateDiagram-v2
 | **`CustomFilters.authorized`** | owner/sudo · `user_data[uid]["AUTH"]` · chat trong `user_data` có `AUTH` (lọc theo topic) · chat trong `auth_chats` | Lệnh mirror/leech, status, cancel, GDrive tools, `/usetting` |
 
 - Không filter: `/start` và phần lớn callback query (`^cancel`, `^status`, `^sel`, `^userset`…) — module tự kiểm tra người bấm. Nguồn: [@filters.py](../bot/helper/telegram_helper/filters.py), [@handlers.py](../bot/core/handlers.py).
-- **CẦN REVIEW — authorized ≈ thực thi code.** `-opt` của `/ytdl` ([@ytdlp.py](../bot/modules/ytdlp.py)) và `-ff [...]` ([@bot_utils.py](../bot/helper/ext_utils/bot_utils.py)) đưa chuỗi user nhập vào `eval()`.
-  _Hướng sửa:_ thay bằng `ast.literal_eval` — kế thừa từ upstream, cần cân nhắc khi merge.
+- **Không `eval()` trên input không tin cậy.** Mọi chỗ parse literal từ user (`-opt`, `-ff [...]`, `/usetting`, `/bsetting`, `CLONE_DUMP_CHATS`) đi qua
+  `safe_literal()` trong [@bot_utils.py](../bot/helper/ext_utils/bot_utils.py) (`ast.literal_eval` + kiểm tra kiểu + giới hạn độ dài).
+  Callback `list_types` so sánh chuỗi `"True"` thay vì `eval` callback data (data callback có thể bị client giả mạo).
+  Output `ffprobe` và body lỗi Google API parse bằng `json.loads`. Chỉ `/exec`, `/aexec` (owner) còn chạy code — đúng mục đích.
+  - _Khi merge upstream:_ upstream vẫn dùng `eval()` ở các chỗ này — PHẢI giữ `safe_literal`. Test: [@test_safe_literal.py](../tests/test_safe_literal.py).
 
 ## 8. Endpoints & cổng local
 
@@ -473,14 +487,13 @@ stateDiagram-v2
 
 - **CẦN FIX — `/restart` gọi sai đường dẫn.** [@restart.py](../bot/modules/restart.py) chạy `python3 update.py` ở cwd, file thật là [@scripts/update.py](../scripts/update.py) → bước cập nhật từ `UPSTREAM_REPO` không chạy, lỗi không được báo.
 - **CẦN REVIEW — engine tắt vẫn có lệnh.** Mọi command `/qb*`, `/jd*`, `/nzb*` luôn đăng ký; [@aria-nox-nzb.sh](../aria-nox-nzb.sh) luôn khởi động cả 3 daemon dù `ENABLED_MODULES` tắt chúng.
-- **CẦN REVIEW — `ENABLED_MODULES` chỉ từ env var thật.** Đọc trong `bot/__init__.py` lúc import, trước khi `config.py` gọi `load_dotenv`.
-  Thuộc tính `Config.ENABLED_MODULES` tồn tại nhưng không được dùng.
+- `Config.ENABLED_MODULES` tồn tại nhưng không được code dùng — giá trị thật đọc từ `.env` / env var ([§4](#4-nạp-cấu-hình)).
 
 <details><summary>Đường dẫn cố định (giả định chạy root trong container)</summary>
 
 | Đường dẫn | Dùng cho |
 |---|---|
-| `<cwd>/downloads/` | `DOWNLOAD_DIR` — key `DOWNLOAD_DIR` trong `.env.example` không được code đọc |
+| `<cwd>/downloads/` | `DOWNLOAD_DIR` — cố định, không phải key cấu hình |
 | `/root/.netrc` | Copy từ `.netrc` lúc khởi động |
 | `/JDownloader/cfg`, `/JDownloader/JDownloader.jar` | JDownloader |
 | `log.txt`, `.restartmsg` | Log, tin nhắn báo restart |
@@ -492,12 +505,8 @@ stateDiagram-v2
 
 | Marker | Vấn đề | Chi tiết |
 |---|---|---|
-| **CẦN FIX** | `config.py` chặn mọi key tuỳ chọn từ `.env` | [§4](#4-nạp-cấu-hình) |
 | **CẦN FIX** | `/restart` chạy `update.py` sai đường dẫn | [§9](#9-vận-hành) |
-| **CẦN REVIEW** | `eval()` trên input của authorized user | [§7](#7-phân-quyền) |
 | **CẦN REVIEW** | Engine tắt vẫn đăng ký lệnh, daemon vẫn khởi động | [§9](#9-vận-hành) |
-| **CẦN REVIEW** | `ENABLED_MODULES` không đọc từ `.env` / `Config` | [§9](#9-vận-hành) |
-| **CẦN XÁC NHẬN** | `deployConfig` có thể chứa function không serialize được | [§4](#4-nạp-cấu-hình) |
 | **CẦN XÁC NHẬN** | Chạy non-root → chuỗi `cp /root/.netrc && ./aria-nox-nzb.sh` dừng, daemon không chạy | [@README.md §2](../README.md#2-điều-kiện-tiên-quyết) |
 
 - Tài liệu cũ lệch code: [@code-doc-missmatch.md](need-reviews/code-doc-missmatch.md).

@@ -2,7 +2,7 @@
 
 ***Telegram bot tải file từ torrent, magnet, link trực tiếp, Usenet, yt-dlp, Google Drive, Rclone hoặc chính Telegram, xử lý sau tải (giải nén, nén, ffmpeg, đổi tên), rồi đẩy lên Telegram, Google Drive hoặc Rclone remote.***
 
-**Last updated:** 2026-12-27 · verified against [`b1cd159`](https://github.com/tansautn/tele-leech-bot/commit/b1cd159ec31a17ad8ccb534039e71e8f2e09da6c)
+**Last updated:** 2026-12-27 · verified against [`cf0cbc2`](https://github.com/tansautn/tele-leech-bot/commit/cf0cbc239918cc10d5dddf84ac149911eb0cd2bd)
 
 > [!IMPORTANT]
 > **Fork của [mirror-leech-telegram-bot](https://github.com/anasty17/mirror-leech-telegram-bot), chạy bằng Pixi trên một máy Linux (không Docker).**
@@ -98,18 +98,17 @@ git submodule update --init --recursive
 cp .env.example .env
 ```
 
-- Điền 4 key trên vào `.env`. [@config.py](config.py) đọc `.env` bằng `python-dotenv`.
+- Điền 4 key trên vào `.env`.
 
-> [!CAUTION]
-> **Hiện tại chỉ 4 key bắt buộc được nạp từ `.env`.** [@config.py](config.py) chỉ khai báo 4 biến đó,
-> và khi `config.py` tồn tại thì [@config_manager.py](bot/core/config_manager.py) KHÔNG đọc environment variable nữa.
-> Mọi key tuỳ chọn trong `.env` (`DATABASE_URL`, `SUDO_USERS`, `AUTHORIZED_CHATS`, `GDRIVE_ID`…) bị bỏ qua.
-> **CẦN FIX** — chi tiết và cách tạm vượt qua: [@01-architecture.md §4](docs/01-architecture.md#4-nạp-cấu-hình).
-> Trong lúc chờ sửa: _thêm key tuỳ chọn trực tiếp vào `config.py`_, hoặc đổi lúc chạy bằng `/bsetting`.
+> [!IMPORTANT]
+> **Thứ tự ưu tiên (thấp → cao):** class `Config` → [@config.py](config.py) → `.env` → env var của process → override `/bsetting` trong MongoDB.
+> - **[@config.py](config.py) là nơi lưu default values** cho mọi key — tracked, chỉ gán literal, KHÔNG chứa secret.
+> - **`.env`** (gitignored) chứa secret và giá trị riêng của từng deploy. Key bỏ trống hoặc comment = giữ default.
+> - Env var thật (systemd / supervisor) thắng `.env`. Chi tiết: [@01-architecture.md §4](docs/01-architecture.md#4-nạp-cấu-hình).
 
 ### 4.2. Key tuỳ chọn hay dùng
 
-- **Nguồn sự thật** là class `Config` trong [@config_manager.py](bot/core/config_manager.py) — mọi key hợp lệ và giá trị mặc định nằm ở đó.
+- **Mọi key hợp lệ** là thuộc tính của class `Config` trong [@config_manager.py](bot/core/config_manager.py); default của từng key nằm trong [@config.py](config.py).
 
 | Key | Mặc định | Ý nghĩa |
 |---|---|---|
@@ -142,9 +141,8 @@ cp .env.example .env
 ENABLED_MODULES="aria2c tgLeech ytDlp qBit rclone" pixi run bot
 ```
 
-> [!WARNING]
-> `ENABLED_MODULES` chỉ đọc từ **environment variable thật** của process, KHÔNG đọc từ `.env` hay `config.py`
-> (đọc trong [@bot/\_\_init\_\_.py](bot/__init__.py) trước khi `.env` được nạp). Đặt nó trong unit systemd hoặc `supervisor.conf`.
+> [!NOTE]
+> `ENABLED_MODULES` đọc từ `.env` hoặc env var lúc import [@bot/\_\_init\_\_.py](bot/__init__.py) — đặt trong `config.py` KHÔNG có tác dụng.
 
 ## 5. Chạy bot
 
@@ -175,10 +173,9 @@ ENABLED_MODULES="aria2c tgLeech ytDlp qBit rclone" pixi run bot
 | **Sudo** | `SUDO_USERS` + `/addsudo` | Cấu hình bot `/bsetting`, `/auth`, `/restart`, `/log`, `/users` |
 | **Authorized** | `AUTHORIZED_CHATS` + `/auth` | Mirror, leech, status, huỷ task của mình, `/usetting` |
 
-> [!CAUTION]
-> **Chỉ authorize người tin cậy.** Cờ `-opt` của `/ytdl` và `-ff [...]` đi qua `eval()` của Python
-> ([@ytdlp.py](bot/modules/ytdlp.py), [@bot_utils.py](bot/helper/ext_utils/bot_utils.py)) — authorized user chạy được code tuỳ ý trên server.
-> Hành vi kế thừa từ upstream. **CẦN REVIEW.**
+> [!WARNING]
+> **Chỉ authorize người tin cậy.** Authorized user điều khiển được tải gì về server, gửi file đi đâu (Rclone/GDrive của họ qua `/usetting`) và tiêu tài nguyên máy.
+> Input dạng dict/list (`-opt`, `-ff [...]`, `/usetting`) được parse bằng `safe_literal()` — không thực thi code. Chỉ `/exec`, `/aexec`, `/shell` (owner) chạy code.
 
 ### 6.2. Lệnh
 
@@ -223,15 +220,16 @@ ENABLED_MODULES="aria2c tgLeech ytDlp qBit rclone" pixi run bot
 
 <details><summary><code>ValueError: BOT_TOKEN variable is missing!</code></summary>
 
-- **Nguyên nhân:** `.env` thiếu key hoặc nằm sai thư mục. `config.py` đọc `.env` cạnh chính nó.
+- **Nguyên nhân:** `.env` thiếu key hoặc nằm sai thư mục. Bot đọc `.env` ở repo root (cạnh `config.py`).
 - **Sửa:** kiểm tra `.env` ở repo root, đủ 4 key ở [§4.1](#41-key-bắt-buộc).
 
 </details>
 
-<details><summary>Đã đặt <code>DATABASE_URL</code> / <code>SUDO_USERS</code> trong <code>.env</code> nhưng bot không nhận</summary>
+<details><summary>Đổi <code>.env</code> nhưng bot vẫn dùng giá trị cũ</summary>
 
-- **Nguyên nhân:** lỗi nạp config ở [§4.1](#41-key-bắt-buộc).
-- **Sửa tạm:** khai báo key trong `config.py`, ví dụ `DATABASE_URL = getenv("DATABASE_URL", "")`.
+- **Nguyên nhân 1:** cùng key được set bằng env var thật (systemd / supervisor) — env var thắng `.env`.
+- **Nguyên nhân 2:** giá trị trống (`KEY=""`) = unset, không xoá được default khác rỗng trong `config.py`.
+- **Sửa:** kiểm tra `systemctl show teleleech -p Environment`, hoặc sửa default trong `config.py`.
 
 </details>
 
@@ -260,10 +258,7 @@ ENABLED_MODULES="aria2c tgLeech ytDlp qBit rclone" pixi run bot
 
 | Marker | Vấn đề | Chi tiết |
 |---|---|---|
-| **CẦN FIX** | `config.py` chặn mọi key tuỳ chọn từ `.env` | [@01-architecture.md §4](docs/01-architecture.md#4-nạp-cấu-hình) |
 | **CẦN FIX** | `/restart` gọi `update.py` sai đường dẫn | [§8](#8-khắc-phục-sự-cố) |
-| **CẦN REVIEW** | `eval()` trên input của authorized user | [§6.1](#61-phân-quyền) |
-| **CẦN REVIEW** | `ENABLED_MODULES` chỉ nhận env var thật | [§4.3](#43-bật--tắt-engine--enabled_modules) |
 | **CẦN XÁC NHẬN** | Chạy non-root có thể không khởi động daemon | [§2](#2-điều-kiện-tiên-quyết) |
 
 - Tài liệu cũ lệch code: [@code-doc-missmatch.md](docs/need-reviews/code-doc-missmatch.md).
