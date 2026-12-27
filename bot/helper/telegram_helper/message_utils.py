@@ -51,11 +51,16 @@ async def send_rich_message(message, rich_input, buttons=None, block=True):
 
 async def edit_message(message, text=None, buttons=None, block=True, rich_message=None):
     try:
-        return await message.edit(
+        # Message.edit/edit_text shortcut does not forward rich_message; call the
+        # client method directly so rich (HTML) status messages can be edited.
+        return await message._client.edit_message_text(
+            chat_id=message.chat.id,
+            message_id=message.id,
             text=text,
             link_preview_options=LinkPreviewOptions(is_disabled=True),
             reply_markup=buttons,
             rich_message=rich_message,
+            business_connection_id=message.business_connection_id,
         )
     except FloodWait as f:
         LOGGER.warning(str(f))
