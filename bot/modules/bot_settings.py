@@ -34,6 +34,7 @@ from .. import (
 from ..helper.ext_utils.bot_utils import (
     SetInterval,
     new_task,
+    safe_literal,
 )
 from ..core.config_manager import Config
 from ..core.mltb_client import TgClient
@@ -314,9 +315,19 @@ async def edit_variable(_, message, pre_message, key):
     elif value.isdigit():
         value = int(value)
     elif value.startswith("[") and value.endswith("]"):
-        value = eval(value)
+        try:
+            value = safe_literal(value, list)
+        except ValueError as e:
+            await send_message(message, str(e))
+            await update_buttons(pre_message, "var")
+            return
     elif value.startswith("{") and value.endswith("}"):
-        value = eval(value)
+        try:
+            value = safe_literal(value, dict)
+        except ValueError as e:
+            await send_message(message, str(e))
+            await update_buttons(pre_message, "var")
+            return
     Config.set(key, value)
     await update_buttons(pre_message, "var")
     await delete_message(message)
@@ -384,7 +395,7 @@ async def edit_nzb(_, message, pre_message, key):
         value = int(value)
     elif value.startswith("[") and value.endswith("]"):
         try:
-            value = ",".join(eval(value))
+            value = ",".join(safe_literal(value, (list, tuple)))
         except Exception as e:
             LOGGER.error(e)
             await update_buttons(pre_message, "nzb")
@@ -403,8 +414,8 @@ async def edit_nzb_server(_, message, pre_message, key, index=0):
     if key == "newser":
         if value.startswith("{") and value.endswith("}"):
             try:
-                value = eval(value)
-            except:
+                value = safe_literal(value, dict)
+            except ValueError:
                 await send_message(message, "Invalid dict format!")
                 await update_buttons(pre_message, "nzbserver")
                 return

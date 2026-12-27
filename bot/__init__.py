@@ -16,6 +16,13 @@ from logging import (
 )
 from time import time
 from os import cpu_count, environ, getcwd
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Load <repo>/.env before reading any env var (ENABLED_MODULES below).
+# Real process env vars win over .env (override=False).
+load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
 ENABLED_MODULES = environ.get("ENABLED_MODULES", "aria2c tgLeech ytDlp").split()
 if "tgLeech" not in ENABLED_MODULES:

@@ -27,7 +27,7 @@ from .. import (
 )
 from ..core.config_manager import Config
 from ..core.mltb_client import TgClient
-from .ext_utils.bot_utils import new_task, sync_to_async, get_size_bytes
+from .ext_utils.bot_utils import new_task, sync_to_async, get_size_bytes, safe_literal
 from .ext_utils.bulk_links import extract_bulk_links
 from .mirror_leech_utils.gdrive_utils.list import GoogleDriveList
 from .mirror_leech_utils.rclone_utils.list import RcloneList
@@ -505,7 +505,9 @@ class TaskConfig:
                     if self.clone_dump_chats.startswith(
                         "["
                     ) and self.clone_dump_chats.endswith("]"):
-                        self.clone_dump_chats = eval(self.clone_dump_chats)
+                        self.clone_dump_chats = safe_literal(
+                            self.clone_dump_chats, list
+                        )
                     else:
                         self.clone_dump_chats = [self.clone_dump_chats]
                 temp_dict = {}

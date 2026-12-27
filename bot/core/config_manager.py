@@ -1,8 +1,18 @@
 from importlib import import_module
 from ast import literal_eval
 from os import getenv
+from pathlib import Path
+
+from dotenv import load_dotenv
 
 from bot import LOGGER
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DOTENV_PATH = PROJECT_ROOT / ".env"
+
+# Keys explicitly set by config.py / .env / process env during Config.load().
+# Kept outside the class so Config.get_all() never exports it.
+_deploy_config = {}
 
 
 class Config:
@@ -147,7 +157,8 @@ class Config:
 
     @classmethod
     def _process_config_value(cls, attr: str, value):
-        if not value:
+        # Skip only "unset" values. False / 0 / [] / {} are real overrides.
+        if value is None or (isinstance(value, str) and not value.strip()):
             return None
 
         converted_value = cls._convert(attr, value)
@@ -173,7 +184,16 @@ class Config:
         return converted_value
 
     @classmethod
+    def _apply_source_value(cls, attr: str, raw_value) -> None:
+        processed_value = cls._process_config_value(attr, raw_value)
+        if processed_value is None:
+            return
+        setattr(cls, attr, processed_value)
+        _deploy_config[attr] = processed_value
+
+    @classmethod
     def _load_from_module(cls) -> bool:
+        """Apply default values from the tracked `config.py` module."""
         try:
             settings = import_module("config")
         except ModuleNotFoundError:
@@ -182,14 +202,14 @@ class Config:
         for attr in dir(settings):
             if not cls._is_valid_config_attr(attr):
                 continue
-
-            raw_value = getattr(settings, attr)
-            processed_value = cls._process_config_value(attr, raw_value)
-
-            if processed_value is not None:
-                setattr(cls, attr, processed_value)
+            cls._apply_source_value(attr, getattr(settings, attr))
 
         return True
+
+    @staticmethod
+    def _load_dotenv() -> None:
+        """Load `<repo>/.env` into os.environ. Real process env vars win."""
+        load_dotenv(DOTENV_PATH, override=False)
 
     @classmethod
     def _load_from_env(cls) -> None:
@@ -201,9 +221,12 @@ class Config:
             if env_value is None:
                 continue
 
-            processed_value = cls._process_config_value(attr, env_value)
-            if processed_value is not None:
-                setattr(cls, attr, processed_value)
+            cls._apply_source_value(attr, env_value)
+
+    @classmethod
+    def get_deploy_config(cls) -> dict:
+        """Values that came from config.py / .env / env in the last load()."""
+        return dict(_deploy_config)
 
     @classmethod
     def _validate_required_config(cls) -> None:
@@ -218,11 +241,16 @@ class Config:
 
     @classmethod
     def load(cls) -> None:
+        """Layered load, lowest to highest priority:
+
+        Config class attributes < config.py < .env < process env vars.
+        MongoDB overrides are applied later by startup.load_settings().
+        """
+        _deploy_config.clear()
         if not cls._load_from_module():
-            LOGGER.info(
-                "Config module not found, loading from environment variables..."
-            )
-            cls._load_from_env()
+            LOGGER.info("config.py not found, using Config class defaults")
+        cls._load_dotenv()
+        cls._load_from_env()
 
         cls._validate_required_config()
 

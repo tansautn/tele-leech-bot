@@ -15,6 +15,7 @@ from ..helper.ext_utils.bot_utils import (
     sync_to_async,
     arg_parser,
     COMMAND_USAGE,
+    safe_literal,
 )
 from ..helper.ext_utils.links_utils import is_url
 from ..helper.ext_utils.status_utils import get_readable_file_size, get_readable_time
@@ -326,9 +327,9 @@ class YtDlp(TaskListener):
             self.multi = 0
 
         try:
-            opt = eval(args["-opt"]) if args["-opt"] else {}
-        except Exception as e:
-            LOGGER.error(e)
+            opt = safe_literal(args["-opt"], dict) if args["-opt"] else {}
+        except ValueError as e:
+            LOGGER.error(f"Invalid -opt: {e}")
             opt = {}
 
         self.ffmpeg_cmds = args["-ff"]
