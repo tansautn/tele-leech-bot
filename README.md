@@ -2,7 +2,7 @@
 
 ***Telegram bot tải file từ torrent, magnet, link trực tiếp, Usenet, yt-dlp, Google Drive, Rclone hoặc chính Telegram, xử lý sau tải (giải nén, nén, ffmpeg, đổi tên), rồi đẩy lên Telegram, Google Drive hoặc Rclone remote.***
 
-**Last updated:** 2026-12-27 · verified against [`cf0cbc2`](https://github.com/tansautn/tele-leech-bot/commit/cf0cbc239918cc10d5dddf84ac149911eb0cd2bd)
+**Last updated:** 2026-12-31 · verified against [`ac880ab`](https://github.com/tansautn/tele-leech-bot/commit/ac880abbed34e9efb852a2c8eb42ed4ac33a9e8b)
 
 > [!IMPORTANT]
 > **Fork của [mirror-leech-telegram-bot](https://github.com/anasty17/mirror-leech-telegram-bot), chạy bằng Pixi trên một máy Linux (không Docker).**
@@ -99,6 +99,7 @@ cp .env.example .env
 ```
 
 - Điền 4 key trên vào `.env`.
+- Lần chạy đầu bot tự tạo `.runtime_secrets.json` (gitignored, mode 0600): mật khẩu qBittorrent, API key SABnzbd, aria2 `--rpc-secret`, secret ký pin web. Xoá file để đổi toàn bộ ở lần khởi động sau.
 
 > [!IMPORTANT]
 > **Thứ tự ưu tiên (thấp → cao):** class `Config` → [@config.py](config.py) → `.env` → env var của process → override `/bsetting` trong MongoDB.
@@ -177,6 +178,16 @@ ENABLED_MODULES="aria2c tgLeech ytDlp qBit rclone" pixi run bot
 > **Chỉ authorize người tin cậy.** Authorized user điều khiển được tải gì về server, gửi file đi đâu (Rclone/GDrive của họ qua `/usetting`) và tiêu tài nguyên máy.
 > Input dạng dict/list (`-opt`, `-ff [...]`, `/usetting`) được parse bằng `safe_literal()` — không thực thi code. Chỉ `/exec`, `/aexec`, `/shell` (owner) chạy code.
 
+| Bảo vệ | Hành vi |
+|---|---|
+| **Link** | Mọi link đi qua URL guard trước: link trỏ về `localhost`, IP nội bộ / private, hoặc scheme lạ bị từ chối ngay, bot mention user kèm lý do |
+| **Option `-opt` (yt-dlp), `-rcf` (rclone)** | Chỉ nhận option mà bản yt-dlp / rclone đang cài export, trừ nhóm chạy lệnh hoặc đọc/ghi file tuỳ ý (`netrc_cmd`, `outtmpl`, `--password-command`, `--log-file`…). Option khác → từ chối cả task |
+| **Rclone config của user** | Không được có remote `local` hay alias / union trỏ vào đường dẫn trên server (super user được miễn) |
+| **Link Telegram** | Chỉ đọc message trong chat có ở `AUTHORIZED_CHATS` |
+| **Daemon local** | aria2c, qBittorrent, SABnzbd chỉ nghe `127.0.0.1`, mật khẩu / API key / secret sinh ngẫu nhiên ở lần chạy đầu |
+
+- Chi tiết: [@01-architecture.md §7.1](docs/01-architecture.md#71-lớp-bảo-vệ-input).
+
 ### 6.2. Lệnh
 
 - Mỗi lệnh dài có alias ngắn (`/mirror` = `/m`). `/help` trong bot liệt kê đầy đủ kèm giải thích từng cờ.
@@ -247,10 +258,30 @@ ENABLED_MODULES="aria2c tgLeech ytDlp qBit rclone" pixi run bot
 
 </details>
 
-<details><summary><code>/restart</code> không cập nhật code từ <code>UPSTREAM_REPO</code></summary>
+<details><summary>Bot trả lời <code>Link rejected: …</code></summary>
 
-- **Nguyên nhân:** `/restart` chạy `python3 update.py` ở repo root, nhưng file nằm ở `scripts/update.py`. **CẦN FIX.**
-- **Sửa tạm:** `git pull` thủ công rồi restart service.
+- **Nguyên nhân:** link trỏ về máy chủ bot / mạng nội bộ, host không resolve được, hoặc scheme không hỗ trợ.
+- **Sửa:** dùng link công khai. Link nội bộ không được hỗ trợ có chủ đích (chống SSRF).
+
+</details>
+
+<details><summary>Bot báo <code>yt-dlp options not allowed</code> / <code>Rclone flags not allowed</code></summary>
+
+- **Nguyên nhân:** option không có trong bản đang cài, hoặc thuộc nhóm bị chặn (chạy lệnh, đọc/ghi file tuỳ ý, proxy).
+- **Sửa:** bỏ option đó. Proxy dùng cờ `-px`. Danh sách nhóm bị chặn: [@option_guard.py](bot/helper/ext_utils/option_guard.py).
+
+</details>
+
+<details><summary>Link <code>t.me/…</code> báo <code>not in AUTHORIZED_CHATS</code></summary>
+
+- **Nguyên nhân:** bot chỉ đọc message từ chat có trong `AUTHORIZED_CHATS`.
+- **Sửa:** thêm chat id vào `AUTHORIZED_CHATS` trong `.env` rồi restart.
+
+</details>
+
+<details><summary>Cập nhật code bot</summary>
+
+- Bot KHÔNG tự update và không thao tác git. Chạy `git pull` rồi restart service.
 
 </details>
 
@@ -258,7 +289,6 @@ ENABLED_MODULES="aria2c tgLeech ytDlp qBit rclone" pixi run bot
 
 | Marker | Vấn đề | Chi tiết |
 |---|---|---|
-| **CẦN FIX** | `/restart` gọi `update.py` sai đường dẫn | [§8](#8-khắc-phục-sự-cố) |
 | **CẦN XÁC NHẬN** | Chạy non-root có thể không khởi động daemon | [§2](#2-điều-kiện-tiên-quyết) |
 
 - Tài liệu cũ lệch code: [@code-doc-missmatch.md](docs/need-reviews/code-doc-missmatch.md).
