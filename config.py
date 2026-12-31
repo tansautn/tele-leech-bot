@@ -100,7 +100,3 @@ RSS_SIZE_LIMIT = 0
 SEARCH_API_LINK = ""
 SEARCH_LIMIT = 0
 SEARCH_PLUGINS = []
-
-# ── Self update (/restart) ──────────────────────────────────────────────
-UPSTREAM_REPO = ""
-UPSTREAM_BRANCH = "master"

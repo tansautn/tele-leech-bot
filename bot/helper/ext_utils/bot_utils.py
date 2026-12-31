@@ -10,7 +10,9 @@ from asyncio import (
     sleep,
 )
 
-from ... import user_data, bot_loop
+from runtime_secrets import web_pin
+
+from ... import user_data, bot_loop, RUNTIME_SECRETS
 from ...core.config_manager import Config
 from ..telegram_helper.button_build import ButtonMaker
 from .telegraph_helper import telegraph
@@ -57,7 +59,7 @@ def create_help_buttons():
 
 def bt_selection_buttons(id_):
     gid = id_[:12] if len(id_) > 25 else id_
-    pin = "".join([n for n in id_ if n.isdigit()][:4])
+    pin = web_pin(id_, RUNTIME_SECRETS["web_pin_secret"])
     buttons = ButtonMaker()
     if Config.WEB_PINCODE:
         buttons.url_button("Select Files", f"{Config.BASE_URL}/app/files?gid={id_}")

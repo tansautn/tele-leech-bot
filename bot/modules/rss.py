@@ -16,6 +16,7 @@ from ..helper.ext_utils.bot_utils import new_task, arg_parser, get_size_bytes
 from ..helper.ext_utils.status_utils import get_readable_file_size
 from ..helper.ext_utils.db_handler import database
 from ..helper.ext_utils.exceptions import RssShutdownException
+from ..helper.ext_utils.url_guard import check_user_url
 from ..helper.ext_utils.help_messages import RSS_HELP_MESSAGE
 from ..helper.telegram_helper.button_build import ButtonMaker
 from ..helper.telegram_helper.filters import CustomFilters
@@ -132,6 +133,14 @@ async def rss_sub(_, message, pre_event):
             exf = None
             cmd = None
             stv = False
+        verdict = await check_user_url(feed_link)
+        if not verdict.ok:
+            await send_message(
+                message,
+                f"{message.from_user.mention if message.from_user else ''} Feed link rejected: {verdict.reason}",
+            )
+            continue
+        feed_link = verdict.url
         try:
             async with AsyncClient(
                 headers=headers, follow_redirects=True, timeout=60, verify=False
@@ -684,6 +693,10 @@ async def rss_monitor():
         for title, data in items.items():
             try:
                 if data["paused"]:
+                    continue
+                verdict = await check_user_url(data["link"])
+                if not verdict.ok:
+                    LOGGER.warning(f"Skip RSS feed {title}: {verdict.reason}")
                     continue
                 tries = 0
                 while True:

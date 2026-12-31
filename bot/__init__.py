@@ -24,6 +24,11 @@ from dotenv import load_dotenv
 # Real process env vars win over .env (override=False).
 load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
+from runtime_secrets import load_runtime_secrets
+
+# Generated on first start in <repo>/.runtime_secrets.json, reused afterwards.
+RUNTIME_SECRETS = load_runtime_secrets()
+
 ENABLED_MODULES = environ.get("ENABLED_MODULES", "aria2c tgLeech ytDlp").split()
 if "tgLeech" not in ENABLED_MODULES:
     ENABLED_MODULES.append("tgLeech")
@@ -87,7 +92,7 @@ if "nZB" in ENABLED_MODULES:
     from sabnzbdapi import SabnzbdClient
     sabnzbd_client = SabnzbdClient(
         host="http://localhost",
-        api_key="mltb",
+        api_key=RUNTIME_SECRETS["sabnzbd_api_key"],
         port="8070",
     )
 else:

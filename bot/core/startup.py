@@ -2,6 +2,7 @@ from aiofiles.os import path as aiopath, remove, makedirs
 from aiofiles import open as aiopen
 from aioshutil import rmtree
 from asyncio import create_subprocess_exec, create_subprocess_shell, sleep
+from os import environ
 from urllib.parse import urlparse
 
 from .. import (
@@ -19,8 +20,10 @@ from .. import (
     sabnzbd_client,
     auth_chats,
     sudo_users,
+    RUNTIME_SECRETS,
 )
 from ..helper.ext_utils.db_handler import database
+from ..helper.ext_utils.option_guard import ARIA2_DENY
 from .config_manager import Config
 from .mltb_client import TgClient
 from .torrent_manager import TorrentManager
@@ -43,14 +46,22 @@ async def update_qb_options():
         for k in list(qbit_options.keys()):
             if k.startswith("rss"):
                 del qbit_options[k]
-        qbit_options["web_ui_password"] = "mltbmltb"
-        await TorrentManager.qbittorrent.app.set_preferences(
-            {"web_ui_password": "mltbmltb"}
-        )
+        qbit_options.update(_qbit_locked_prefs())
+        await TorrentManager.qbittorrent.app.set_preferences(_qbit_locked_prefs())
     else:
+        # Preferences restored from MongoDB may hold an old password / bind address.
+        qbit_options.update(_qbit_locked_prefs())
         await TorrentManager.qbittorrent.app.set_preferences(qbit_options)
     if Config.PROXY_URL:
         await _apply_qb_proxy(Config.PROXY_URL)
+
+
+def _qbit_locked_prefs() -> dict:
+    """WebUI wiring the bot owns: random password, localhost only."""
+    return {
+        "web_ui_password": RUNTIME_SECRETS["qbit_password"],
+        "web_ui_address": "127.0.0.1",
+    }
 
 
 async def _apply_qb_proxy(proxy_url):
@@ -89,6 +100,9 @@ async def update_aria2_options():
         op = await TorrentManager.aria2.getGlobalOption()
         aria2_options.update(op)
     else:
+        # Options restored from MongoDB: never re-apply hooks / file paths / RPC wiring.
+        for key in ARIA2_DENY & aria2_options.keys():
+            del aria2_options[key]
         await TorrentManager.aria2.changeGlobalOption(aria2_options)
     if Config.PROXY_URL:
         await TorrentManager.aria2.changeGlobalOption(
@@ -294,15 +308,67 @@ async def update_variables():
                     index_urls.append("")
 
 
+def patch_ini_section(text: str, section: str, values: dict) -> str:
+    """Set `key = value` inside one top-level [section] of a ConfigObj INI (SABnzbd)."""
+    lines = text.splitlines()
+    out, in_section, done = [], False, set()
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and not stripped.startswith("[["):
+            if in_section:
+                out.extend(f"{k} = {v}" for k, v in values.items() if k not in done)
+                done.update(values)
+            in_section = stripped == f"[{section}]"
+        elif in_section and "=" in stripped and not stripped.startswith("#"):
+            key = stripped.split("=", 1)[0].strip()
+            if key in values:
+                out.append(f"{key} = {values[key]}")
+                done.add(key)
+                continue
+        out.append(line)
+    if in_section:
+        out.extend(f"{k} = {v}" for k, v in values.items() if k not in done)
+    elif f"[{section}]" not in (x.strip() for x in lines):
+        out.append(f"[{section}]")
+        out.extend(f"{k} = {v}" for k, v in values.items())
+    return "\n".join(out) + "\n"
+
+
+async def _patch_sabnzbd_ini(path):
+    """Random API keys, localhost only. Runs before sabnzbdplus starts, after
+    load_settings() may have restored an older SABnzbd.ini from MongoDB."""
+    if not await aiopath.exists(path):
+        return
+    async with aiopen(path, "r") as f:
+        text = await f.read()
+    patched = patch_ini_section(
+        text,
+        "misc",
+        {
+            "api_key": RUNTIME_SECRETS["sabnzbd_api_key"],
+            "nzb_key": RUNTIME_SECRETS["sabnzbd_nzb_key"],
+            "host": "127.0.0.1",
+            "inet_exposure": 0,
+        },
+    )
+    if patched != text:
+        async with aiopen(path, "w") as f:
+            await f.write(patched)
+
+
 async def load_configurations():
 
     if not await aiopath.exists(".netrc"):
         async with aiopen(".netrc", "w"):
             pass
 
+    await _patch_sabnzbd_ini("sabnzbd/SABnzbd.ini")
+
+    daemon_env = dict(environ, ARIA2_RPC_SECRET=RUNTIME_SECRETS["aria2_rpc_secret"])
     await (
         await create_subprocess_shell(
-            "chmod 600 .netrc && cp .netrc /root/.netrc && chmod +x aria-nox-nzb.sh && ./aria-nox-nzb.sh"
+            "chmod 600 .netrc && cp .netrc /root/.netrc && chmod +x aria-nox-nzb.sh && ./aria-nox-nzb.sh",
+            env=daemon_env,
         )
     ).wait()
 

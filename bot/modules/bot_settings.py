@@ -36,6 +36,10 @@ from ..helper.ext_utils.bot_utils import (
     new_task,
     safe_literal,
 )
+from ..helper.ext_utils.option_guard import (
+    is_aria2_option_allowed,
+    is_qbit_option_allowed,
+)
 from ..core.config_manager import Config
 from ..core.mltb_client import TgClient
 from ..core.torrent_manager import TorrentManager
@@ -63,7 +67,6 @@ DEFAULT_VALUES = {
     "RSS_DELAY": 600,
     "STATUS_UPDATE_INTERVAL": 15,
     "SEARCH_LIMIT": 0,
-    "UPSTREAM_BRANCH": "master",
     "DEFAULT_UPLOAD": "rc",
 }
 
@@ -357,11 +360,20 @@ async def edit_aria(_, message, pre_message, key):
     handler_dict[message.chat.id] = False
     value = str(message.text)
     if key == "newkey":
+        if ":" not in value:
+            await send_message(message, "Format: key:value")
+            await update_buttons(pre_message, "aria")
+            return
         key, value = [x.strip() for x in value.split(":", 1)]
     elif value.lower() == "true":
         value = "true"
     elif value.lower() == "false":
         value = "false"
+    exported = (await TorrentManager.aria2.getGlobalOption()).keys()
+    if not is_aria2_option_allowed(key, exported):
+        await send_message(message, f"aria2 option not allowed: <code>{key}</code>")
+        await update_buttons(pre_message, "aria")
+        return
     await TorrentManager.change_aria2_option(key, value)
     await update_buttons(pre_message, "aria")
     await delete_message(message)
@@ -380,6 +392,11 @@ async def edit_qbit(_, message, pre_message, key):
         value = float(value)
     elif value.isdigit():
         value = int(value)
+    exported = (await TorrentManager.qbittorrent.app.preferences()).keys()
+    if not is_qbit_option_allowed(key, exported):
+        await send_message(message, f"qBittorrent option not allowed: <code>{key}</code>")
+        await update_buttons(pre_message, "qbit")
+        return
     await TorrentManager.qbittorrent.app.set_preferences({key: value})
     qbit_options[key] = value
     await update_buttons(pre_message, "qbit")
@@ -521,14 +538,8 @@ async def update_private_file(_, message, pre_message):
             await (await create_subprocess_exec("cp", ".netrc", "/root/.netrc")).wait()
         elif file_name == "config.py":
             await load_config()
-        if "@github.com" in Config.UPSTREAM_REPO:
-            buttons = ButtonMaker()
-            msg = "Push to UPSTREAM_REPO ?"
-            buttons.data_button("Yes!", f"botset push {file_name}")
-            buttons.data_button("No", "botset close")
-            await send_message(message, msg, buttons.build_menu(2))
-        else:
-            await delete_message(message)
+        # No git operations from the bot (never push private files anywhere).
+        await delete_message(message)
     if file_name == "rclone.conf":
         await rclone_serve_booter()
     await update_buttons(pre_message)
@@ -839,27 +850,6 @@ async def edit_bot_settings(client, query):
         if start != int(data[3]):
             globals()["start"] = int(data[3])
             await update_buttons(message, data[2])
-    elif data[1] == "push":
-        await query.answer()
-        filename = data[2].rsplit(".zip", 1)[0]
-        if await aiopath.exists(filename):
-            await (
-                await create_subprocess_shell(
-                    f"git add -f {filename} \
-                    && git commit -sm botsettings -q \
-                    && git push origin {Config.UPSTREAM_BRANCH} -qf"
-                )
-            ).wait()
-        else:
-            await (
-                await create_subprocess_shell(
-                    f"git rm -r --cached {filename} \
-                    && git commit -sm botsettings -q \
-                    && git push origin {Config.UPSTREAM_BRANCH} -qf"
-                )
-            ).wait()
-        await delete_message(message.reply_to_message)
-        await delete_message(message)
 
 
 @new_task

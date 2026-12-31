@@ -1,3 +1,4 @@
+from aiofiles import open as aiopen
 from aiofiles.os import remove, path as aiopath, makedirs
 from asyncio import sleep
 from functools import partial
@@ -10,6 +11,7 @@ from time import time
 from re import findall
 
 from .. import (
+    LOGGER,
     user_data,
     excluded_extensions,
     auth_chats,
@@ -19,6 +21,11 @@ from .. import (
 from ..core.config_manager import Config
 from ..core.mltb_client import TgClient
 from ..helper.ext_utils.db_handler import database
+from ..helper.ext_utils.option_guard import (
+    find_rclone_local_access,
+    is_toggle_allowed,
+)
+from ..helper.telegram_helper.filters import CustomFilters
 from ..helper.ext_utils.media_utils import create_thumb
 from ..helper.telegram_helper.button_build import ButtonMaker
 from ..helper.ext_utils.help_messages import user_settings_text
@@ -394,6 +401,16 @@ async def add_file(_, message, ftype):
         await makedirs(rpath, exist_ok=True)
         des_dir = f"{rpath}{user_id}.conf"
         await message.download(file_name=des_dir)
+        if not await CustomFilters.sudo("", message):
+            async with aiopen(des_dir, "r") as f:
+                section = find_rclone_local_access(await f.read())
+            if section:
+                await remove(des_dir)
+                await send_message(
+                    message,
+                    f"{message.from_user.mention} Rclone config rejected: remote <code>{escape(section)}</code> reaches the server disk.",
+                )
+                return
     elif ftype == "TOKEN_PICKLE":
         tpath = f"{getcwd()}/tokens/"
         await makedirs(tpath, exist_ok=True)
@@ -641,6 +658,10 @@ async def edit_user_settings(client, query):
         await query.answer()
         await get_menu(data[3], message, user_id)
     elif data[2] == "tog":
+        is_super_user = await CustomFilters.sudo("", query)
+        if len(data) < 5 or not is_toggle_allowed(data[3], is_super_user):
+            LOGGER.warning(f"Rejected settings toggle from {user_id}: {query.data}")
+            return await query.answer("Not allowed!", show_alert=True)
         await query.answer()
         update_user_ldata(user_id, data[3], data[4] == "t")
         if data[3] == "STOP_DUPLICATE":
