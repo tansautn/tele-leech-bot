@@ -45,7 +45,7 @@ Test config: `pyproject.toml`. Test guide: `docs/03-testing-guide.md`.
 - **Logger, never print.** Use module `LOGGER` from `bot/__init__.py`.
 - **English** for code, identifiers, comments. **Vietnamese** for explanations to the user. Technical terms stay English.
 - **Python 3.11 syntax only.** No PEP 701 f-string nesting (e.g. `f"{d["key"]}"` — use `f"{d['key']}"` instead). This is the #1 merge-breakage pattern from upstream.
-- **Config keys** — source of truth is `Config` class in `bot/core/config_manager.py`. No `config_sample.py`. `.env.example` is the working sample.
+- **Config keys** — schema is the `Config` class in `bot/core/config_manager.py`; default values live in `config.py`; `.env.example` lists secrets / common overrides.
 - **Never reference or import** files the user flags as samples/reference — especially paths containing `sample`.
 - **Never `git add .`** — stage only files you created or changed. Untracked files are intentional.
 - **Don't assume a library exists** — check `pixi.toml` first. Don't use pip/uv directly — declare in `pixi.toml` under `[pypi-dependencies]`.
@@ -88,7 +88,8 @@ web/                       # FastAPI file selector (torrent file picker UI)
 - **Task lifecycle**: command handler → `TaskConfig` → engine downloader → engine listener → `TaskListener.on_download_complete` → post-processing (extract, ffmpeg, rename) → upload (Telegram/GDrive/Rclone) → `on_upload_complete`.
 - **Handler registration** — all in `core/handlers.py` via `bot/modules/__init__.py`. Commands support suffix via `Config.CMD_SUFFIX`.
 - **Permission model** — three tiers: `owner` (`OWNER_ID`), `sudo` (`SUDO_USERS` + DB), `authorized` (`AUTHORIZED_CHATS` + `user_data`). Filters in `helper/telegram_helper/filters.py`.
-- **Config loading** — `Config.load()` loads from ONE source (not merged): `config.py` module if importable, else env vars. Then MongoDB overrides via `load_settings()` when `DATABASE_URL` is set. Required: `BOT_TOKEN`, `OWNER_ID`, `TELEGRAM_API`, `TELEGRAM_HASH`.
+- **Config loading** — layered, lowest → highest: `Config` class attrs → `config.py` (tracked defaults: literal assignments only, no secrets) → `.env` (`load_dotenv(override=False)`) → process env vars → MongoDB `settings.config` via `load_settings()` (only while `Config.get_deploy_config()` is unchanged). `None`/empty string = unset. Required: `BOT_TOKEN`, `OWNER_ID`, `TELEGRAM_API`, `TELEGRAM_HASH`. Details: `docs/01-architecture.md` §4.
+- **No `eval()` on untrusted input** — parse dict/list literals with `safe_literal()` (`helper/ext_utils/bot_utils.py`). Keep this when merging upstream (upstream still uses `eval`).
 
 ### Download Engines
 

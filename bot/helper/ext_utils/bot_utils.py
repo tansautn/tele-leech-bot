@@ -1,3 +1,4 @@
+from ast import literal_eval
 from httpx import AsyncClient
 from asyncio.subprocess import PIPE
 from functools import partial, wraps
@@ -86,6 +87,30 @@ async def get_telegraph_list(telegraph_content):
     return buttons.build_menu(1)
 
 
+SAFE_LITERAL_MAX_LEN = 10000
+
+
+def safe_literal(value, expected_types=(dict, list, tuple)):
+    """Parse a Python literal (dict/list/tuple/str/number/bool/None) from untrusted text.
+
+    Replacement for eval(): never executes code. Raises ValueError when the
+    text is not a literal, too long, or not one of expected_types.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"Expected text, got {type(value).__name__}")
+    text = value.strip()
+    if len(text) > SAFE_LITERAL_MAX_LEN:
+        raise ValueError(f"Value too long (max {SAFE_LITERAL_MAX_LEN} chars)")
+    try:
+        result = literal_eval(text)
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError) as e:
+        raise ValueError(f"Invalid literal: {e}") from e
+    if not isinstance(result, expected_types):
+        names = expected_types.__name__ if isinstance(expected_types, type) else "/".join(t.__name__ for t in expected_types)
+        raise ValueError(f"Expected {names}, got {type(result).__name__}")
+    return result
+
+
 def arg_parser(items, arg_base):
 
     if not items:
@@ -166,8 +191,10 @@ def arg_parser(items, arg_base):
                             arg_base[part].add(value)
                         else:
                             try:
-                                arg_base[part].add(tuple(eval(value)))
-                            except:
+                                cmds = safe_literal(value, (list, tuple))
+                                if all(isinstance(c, str) for c in cmds):
+                                    arg_base[part].add(tuple(cmds))
+                            except ValueError:
                                 pass
                     else:
                         arg_base[part] = value

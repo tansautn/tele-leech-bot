@@ -2,7 +2,6 @@ from aiofiles.os import path as aiopath, remove, makedirs
 from aiofiles import open as aiopen
 from aioshutil import rmtree
 from asyncio import create_subprocess_exec, create_subprocess_shell, sleep
-from importlib import import_module
 from urllib.parse import urlparse
 
 from .. import (
@@ -127,15 +126,8 @@ async def load_settings():
 
     BOT_ID = Config.BOT_TOKEN.split(":", 1)[0]
 
-    try:
-        settings = import_module("config")
-        config_file = {
-            key: value.strip() if isinstance(value, str) else value
-            for key, value in vars(settings).items()
-            if not key.startswith("__")
-        }
-    except ModuleNotFoundError:
-        config_file = {}
+    # Effective file/env config (config.py < .env < env), already type-converted.
+    config_file = Config.get_deploy_config()
 
     old_config = await database.db.settings.deployConfig.find_one(
         {"_id": BOT_ID}, {"_id": 0}

@@ -26,6 +26,7 @@ from ..helper.ext_utils.bot_utils import (
     update_user_ldata,
     new_task,
     get_size_bytes,
+    safe_literal,
 )
 from ..helper.telegram_helper.message_utils import (
     send_message,
@@ -411,7 +412,7 @@ async def add_one(_, message, option):
     value = message.text
     if value.startswith("{") and value.endswith("}"):
         try:
-            value = eval(value)
+            value = safe_literal(value, dict)
             if user_dict[option]:
                 user_dict[option].update(value)
             else:
@@ -465,8 +466,8 @@ async def set_option(_, message, option):
     elif option in ["UPLOAD_PATHS", "FFMPEG_CMDS", "YT_DLP_OPTIONS"]:
         if value.startswith("{") and value.endswith("}"):
             try:
-                value = eval(value)
-            except Exception as e:
+                value = safe_literal(value, dict)
+            except ValueError as e:
                 await send_message(message, str(e))
                 return
         else:

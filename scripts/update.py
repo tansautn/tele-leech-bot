@@ -20,6 +20,8 @@ from pymongo.server_api import ServerApi
 from subprocess import run as srun
 from typing import Dict, Any
 
+from dotenv import load_dotenv
+
 getLogger("pymongo").setLevel(ERROR)
 
 if path.exists("log.txt"):
@@ -37,24 +39,24 @@ basicConfig(
 
 
 def load_config() -> Dict[str, Any]:
-    """Load configuration from config module or environment variables."""
+    """Same layering as bot.core.config_manager: config.py < .env < process env."""
+    keys = ("BOT_TOKEN", "DATABASE_URL", "DATABASE_NAME", "UPSTREAM_REPO", "UPSTREAM_BRANCH")
+    config: Dict[str, Any] = {"DATABASE_NAME": "mltb", "UPSTREAM_BRANCH": "master"}
     try:
-
         settings = import_module("config")
-        return {
-            key: value.strip() if isinstance(value, str) else value
-            for key, value in vars(settings).items()
-            if not key.startswith("__")
-        }
+        for key in keys:
+            value = getattr(settings, key, None)
+            if isinstance(value, str) and value.strip():
+                config[key] = value.strip()
     except ModuleNotFoundError:
-        log_info("Config module not found, loading from environment variables...")
-        return {
-            "BOT_TOKEN": getenv("BOT_TOKEN", ""),
-            "DATABASE_URL": getenv("DATABASE_URL", ""),
-            "DATABASE_NAME": getenv("DATABASE_NAME", "mltb"),
-            "UPSTREAM_REPO": getenv("UPSTREAM_REPO", ""),
-            "UPSTREAM_BRANCH": getenv("UPSTREAM_BRANCH", "master"),
-        }
+        log_info("config.py not found, using .env / environment variables only")
+
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
+    for key in keys:
+        value = getenv(key)
+        if value is not None and value.strip():
+            config[key] = value.strip()
+    return config
 
 
 config_file = load_config()
@@ -74,9 +76,11 @@ if DATABASE_URL := config_file.get("DATABASE_URL", "").strip():
         db = conn[DATABASE_NAME]
         old_config = db.settings.deployConfig.find_one({"_id": BOT_ID}, {"_id": 0})
         config_dict = db.settings.config.find_one({"_id": BOT_ID})
-        if (
-            old_config is not None and old_config == config_file or old_config is None
-        ) and config_dict is not None:
+        # deployConfig holds every file/env key; compare only the keys read here.
+        same_deploy = old_config is None or all(
+            old_config.get(key) == value for key, value in config_file.items()
+        )
+        if same_deploy and config_dict is not None:
             config_file["UPSTREAM_REPO"] = config_dict["UPSTREAM_REPO"]
             config_file["UPSTREAM_BRANCH"] = config_dict["UPSTREAM_BRANCH"]
         conn.close()
