@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Telegram mirror/leech bot — downloads via aria2c, qBittorrent, JDownloader, SABnzbd, yt-dlp; uploads to Google Drive, Rclone remotes, or Telegram. Fork of [mirror-leech-telegram-bot](https://github.com/anasty17/mirror-leech-telegram-bot), upstream `tansautn/tele-leech-bot` (`UPSTREAM_BRANCH=deploy2025`).
+Telegram mirror/leech bot — downloads via aria2c, qBittorrent, JDownloader, SABnzbd, yt-dlp; uploads to Google Drive, Rclone remotes, or Telegram. Fork of [mirror-leech-telegram-bot](https://github.com/anasty17/mirror-leech-telegram-bot). The bot never runs git (no self-update, no push) — update with `git pull`.
 
 ## Tech Stack
 
@@ -90,6 +90,9 @@ web/                       # FastAPI file selector (torrent file picker UI)
 - **Permission model** — three tiers: `owner` (`OWNER_ID`), `sudo` (`SUDO_USERS` + DB), `authorized` (`AUTHORIZED_CHATS` + `user_data`). Filters in `helper/telegram_helper/filters.py`.
 - **Config loading** — layered, lowest → highest: `Config` class attrs → `config.py` (tracked defaults: literal assignments only, no secrets) → `.env` (`load_dotenv(override=False)`) → process env vars → MongoDB `settings.config` via `load_settings()` (only while `Config.get_deploy_config()` is unchanged). `None`/empty string = unset. Required: `BOT_TOKEN`, `OWNER_ID`, `TELEGRAM_API`, `TELEGRAM_HASH`. Details: `docs/01-architecture.md` §4.
 - **No `eval()` on untrusted input** — parse dict/list literals with `safe_literal()` (`helper/ext_utils/bot_utils.py`). Keep this when merging upstream (upstream still uses `eval`).
+- **Every user link goes through `TaskConfig.guard_user_link()`** (`helper/ext_utils/url_guard.py`) at the first place a handler reads it — reject + mention the user there. New handlers that take links MUST call it.
+- **User-supplied tool options are allow-listed** in `helper/ext_utils/option_guard.py` (yt-dlp, rclone, aria2, qBittorrent, `userset tog` keys): allowed = what the installed module exports − dangerous groups. Default deny.
+- **Telegram links** are read only from chats in `AUTHORIZED_CHATS`.
 
 ### Download Engines
 
@@ -105,9 +108,10 @@ web/                       # FastAPI file selector (torrent file picker UI)
 ### Companion Daemons (Linux container)
 
 Startup (`bot/core/startup.py`) runs `aria-nox-nzb.sh`:
-- **aria2c** — RPC on `localhost:6800`
-- **qbittorrent-nox** — Web API on `localhost:8090`
-- **sabnzbdplus** — API on `localhost:8070`, key `mltb`
+- **aria2c** — RPC on `127.0.0.1:6800`, `--rpc-secret` from `.runtime_secrets.json`
+- **qbittorrent-nox** — Web API on `127.0.0.1:8090`, random password from `.runtime_secrets.json`
+- **sabnzbdplus** — API on `127.0.0.1:8070`, random API key from `.runtime_secrets.json` (patched into `SABnzbd.ini` `[misc]` at startup)
+- Secrets: `runtime_secrets.py` generates them on first start; never hardcode credentials.
 
 Optional web file selector (FastAPI/Gunicorn) starts only if `BASE_URL` is set on `BASE_URL_PORT`.
 

@@ -223,11 +223,13 @@ class Mirror(TaskListener):
         if not self.link and (reply_to := self.message.reply_to_message):
             if reply_to.text:
                 self.link = reply_to.text.split("\n", 1)[0].strip()
+        if not await self.guard_user_link():
+            return
         if is_telegram_link(self.link):
             try:
                 reply_to, session = await get_tg_link_message(self.link)
             except Exception as e:
-                await send_message(self.message, f"ERROR: {e}")
+                await send_message(self.message, f"{self.tag} ERROR: {e}")
                 await self.remove_from_same_dir()
                 return
 
@@ -271,6 +273,8 @@ class Mirror(TaskListener):
             if file_ is None:
                 if reply_text := reply_to.text:
                     self.link = reply_text.split("\n", 1)[0].strip()
+                    if not await self.guard_user_link():
+                        return
                 else:
                     reply_to = None
             elif reply_to.document and (
@@ -328,6 +332,8 @@ class Mirror(TaskListener):
                         self.link, headers = self.link
                     elif isinstance(self.link, str):
                         LOGGER.info(f"Generated link: {self.link}")
+                    if not await self.guard_user_link():
+                        return
                 except DirectDownloadLinkException as e:
                     e = str(e)
                     if "This link requires a password!" not in e:

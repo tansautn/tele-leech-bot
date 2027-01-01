@@ -1,6 +1,9 @@
 mltbenv/*
 # config.py is now tracked — secrets go in .env
 .env
+# generated on first start (runtime_secrets.py)
+.runtime_secrets.json
+.runtime_secrets.tmp
 token.pickle
 rclone.conf
 .netrc

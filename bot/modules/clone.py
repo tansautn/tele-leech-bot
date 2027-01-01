@@ -106,6 +106,9 @@ class Clone(TaskListener):
         if not self.link and (reply_to := self.message.reply_to_message):
             self.link = reply_to.text.split("\n", 1)[0].strip()
 
+        if not await self.guard_user_link():
+            return
+
         await self.run_multi(input_list, Clone)
 
         if len(self.link) == 0:

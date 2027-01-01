@@ -2,7 +2,7 @@
 
 ***Bot gồm những thành phần nào, khởi động theo thứ tự nào, nạp cấu hình ra sao và một task mirror/leech đi qua những bước nào — dành cho người sửa code hoặc merge từ upstream.***
 
-**Last updated:** 2026-12-27 · verified against [`cf0cbc2`](https://github.com/tansautn/tele-leech-bot/commit/cf0cbc239918cc10d5dddf84ac149911eb0cd2bd)
+**Last updated:** 2026-12-31 · verified against [`ac880ab`](https://github.com/tansautn/tele-leech-bot/commit/ac880abbed34e9efb852a2c8eb42ed4ac33a9e8b)
 
 > [!NOTE]
 > **Bot là MỘT process asyncio điều phối, việc tải nặng giao cho daemon local.**
@@ -334,7 +334,6 @@ graph TD
   - Đổi `config.py`, `.env` hoặc env var → snapshot đổi → ghi `deployConfig` mới, override `/bsetting` cũ KHÔNG được áp, rồi `save_settings()` ghi đè `settings.config`.
   - Không đổi → override `/bsetting` được áp lên trên.
 - **`ENABLED_MODULES`** đọc trong [@bot/\_\_init\_\_.py](../bot/__init__.py) lúc import — file này gọi `load_dotenv` trước, nên nhận cả `.env` lẫn env var (không đọc từ `config.py`).
-- [@scripts/update.py](../scripts/update.py) dùng cùng thứ tự `config.py` → `.env` → env cho `BOT_TOKEN`, `DATABASE_URL`, `UPSTREAM_*`.
 - Test: [@test_config_loading.py](../tests/test_config_loading.py).
 
 ## 5. Pipeline một task
@@ -358,7 +357,9 @@ sequenceDiagram
     rect rgba(37,99,235,0.16)
         Note over U,M: Parse
         U->>M: /mirror url -flags
-        M->>M: arg_parser(), get_tag(), before_start()
+        M->>M: arg_parser(), get_tag()
+        M->>M: guard_user_link() — reject + mention nếu link local
+        M->>M: before_start() — lọc flag rclone
         M->>M: direct_link_generator nếu link là trang HTML
     end
     rect rgba(220,38,38,0.16)
@@ -453,7 +454,58 @@ stateDiagram-v2
 | **`CustomFilters.sudo`** | owner · `user_data[uid]["SUDO"]` · `uid in sudo_users` | `/bsetting`, `/auth`, `/unauth`, `/users`, `/restart`, `/log` |
 | **`CustomFilters.authorized`** | owner/sudo · `user_data[uid]["AUTH"]` · chat trong `user_data` có `AUTH` (lọc theo topic) · chat trong `auth_chats` | Lệnh mirror/leech, status, cancel, GDrive tools, `/usetting` |
 
-- Không filter: `/start` và phần lớn callback query (`^cancel`, `^status`, `^sel`, `^userset`…) — module tự kiểm tra người bấm. Nguồn: [@filters.py](../bot/helper/telegram_helper/filters.py), [@handlers.py](../bot/core/handlers.py).
+- `^userset` cần `authorized`. Không filter: `/start` và phần lớn callback query (`^cancel`, `^status`, `^sel`…) — module tự kiểm tra người bấm. Nguồn: [@filters.py](../bot/helper/telegram_helper/filters.py), [@handlers.py](../bot/core/handlers.py).
+### 7.1. Lớp bảo vệ input
+
+| Lớp | File | Chặn gì | Khi bị chặn |
+|---|---|---|---|
+| **URL guard** | [@url_guard.py](../bot/helper/ext_utils/url_guard.py) | Chuẩn hoá URL, resolve DNS, reject `localhost` / IP private / loopback / link-local / reserved, scheme lạ | Dừng ngay ở handler, mention user kèm lý do |
+| **Option guard** | [@option_guard.py](../bot/helper/ext_utils/option_guard.py) | Option yt-dlp / flag rclone / option aria2, qBittorrent: chỉ nhận option module đang export, trừ nhóm chạy lệnh / đọc-ghi file / đổi wiring | Báo option bị từ chối, không chạy task |
+| **Rclone config user** | `find_rclone_local_access()` | Remote `local`, alias / crypt / union trỏ vào đường dẫn trên server | Từ chối lúc upload và lúc dùng (trừ super user) |
+| **Settings toggle** | `is_toggle_allowed()` | `userset tog`: user thường chỉ toggle key có sẵn trong menu; `AUTH` / `SUDO` chỉ super user | "Not allowed!" |
+| **Link Telegram** | `get_tg_link_message()` | Chỉ đọc chat có trong `AUTHORIZED_CHATS` (config / `.env`) | Báo lỗi, mention user |
+| **Literal parser** | `safe_literal()` | Thay `eval()` | Báo định dạng sai |
+
+```mermaid
+graph LR
+    U["Lệnh của user"]
+    H["Handler<br/>Mirror / YtDlp / Clone / RSS"]
+    G1["url_guard"]
+    G2["option_guard"]
+    D["Downloader + daemon"]
+    X["Reject + mention user"]
+
+    %% 0-1 luồng lệnh (slate, blue)
+    U --> H
+    H --> G1
+    %% 2 qua guard (blue)
+    G1 -- "link hợp lệ" --> G2
+    %% 3 dispatch (orange)
+    G2 -- "option hợp lệ" --> D
+    %% 4-5 từ chối (red, nét đứt)
+    G1 -. "link local / lạ" .-> X
+    G2 -. "option nguy hiểm" .-> X
+
+    classDef user fill:#f1f5f9,stroke:#475569,color:#0f172a
+    classDef core fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
+    classDef daemon fill:#dcfce7,stroke:#15803d,color:#052e16
+    classDef bad fill:#fee2e2,stroke:#b91c1c,color:#450a0a
+    class U user
+    class H,G1,G2 core
+    class D daemon
+    class X bad
+    linkStyle 0 stroke:#64748b,stroke-width:1.5px
+    linkStyle 1,2 stroke:#2563eb,stroke-width:2px
+    linkStyle 3 stroke:#ea580c,stroke-width:2.5px
+    linkStyle 4,5 stroke:#dc2626,stroke-width:2px,stroke-dasharray:6 4
+```
+
+- **Super user** = owner hoặc sudo (`TaskConfig.is_super_user`, `CustomFilters.sudo`).
+- **Giới hạn còn lại của URL guard:** redirect hoặc DNS rebinding sau lúc kiểm tra vẫn có thể trỏ về local. aria2 RPC có `--rpc-secret` nên request giả mạo không gọi được RPC.
+- _Khi merge upstream:_ upstream không có các lớp này — PHẢI giữ lại. Test: `tests/test_url_guard.py`, `tests/test_option_guard.py`, `tests/test_tg_link_guard.py`.
+
+### 7.2. Không `eval()`
+
 - **Không `eval()` trên input không tin cậy.** Mọi chỗ parse literal từ user (`-opt`, `-ff [...]`, `/usetting`, `/bsetting`, `CLONE_DUMP_CHATS`) đi qua
   `safe_literal()` trong [@bot_utils.py](../bot/helper/ext_utils/bot_utils.py) (`ast.literal_eval` + kiểm tra kiểu + giới hạn độ dài).
   Callback `list_types` so sánh chuỗi `"True"` thay vì `eval` callback data (data callback có thể bị client giả mạo).
@@ -466,13 +518,15 @@ stateDiagram-v2
 |---|---|---|---|---|
 | `GET /` | Trình duyệt | — | `homepage()` | Trang giới thiệu |
 | `GET /app/files` | Trình duyệt | — | `files()` | Render `page.html` chọn file |
-| `GET\|POST /app/files/torrent?gid=&pin=` | `page.html` | `pin` = 4 chữ số đầu của `gid` | `handle_torrent()` | GET: cây file. POST: chọn/bỏ file trên aria2 / qBittorrent / SABnzbd, đổi tên |
-| `localhost:6800/jsonrpc` | Bot, web | — | aria2c | RPC + WebSocket event |
-| `localhost:8090/api/v2/` | Bot, web | — | qbittorrent-nox | WebUI API |
-| `localhost:8070` | Bot, web | API key `mltb` | sabnzbdplus | REST API |
+| `GET\|POST /app/files/torrent?gid=&pin=` | `page.html` | `pin` = HMAC(`web_pin_secret`, `gid`), 8 chữ số | `handle_torrent()` | GET: cây file. POST: chọn/bỏ file trên aria2 / qBittorrent / SABnzbd, đổi tên |
+| `127.0.0.1:6800/jsonrpc` | Bot, web | `--rpc-secret` = `aria2_rpc_secret` | aria2c | RPC + WebSocket event |
+| `127.0.0.1:8090/api/v2/` | Bot, web | localhost không cần auth; password = `qbit_password` | qbittorrent-nox | WebUI API |
+| `127.0.0.1:8070` | Bot, web | API key = `sabnzbd_api_key` | sabnzbdplus | REST API |
 | `0.0.0.0:BASE_URL_PORT` | Internet | xem dòng trên | Gunicorn + `web.wserver:app` | Chỉ chạy khi có `BASE_URL` |
 
-- `pin` chỉ là 4 chữ số lấy từ `gid` ([@bot_utils.py](../bot/helper/ext_utils/bot_utils.py) `bt_selection_buttons`).
+- **Secret sinh lần đầu chạy:** [@runtime_secrets.py](../runtime_secrets.py) tạo `.runtime_secrets.json` (gitignored, mode 0600) ở repo root, lần sau đọc lại. Xoá file = đổi toàn bộ secret ở lần khởi động sau.
+  - `startup.py` ghi `api_key`, `nzb_key`, `host = 127.0.0.1` vào `[misc]` của `SABnzbd.ini` trước khi chạy daemon (kể cả khi file được khôi phục từ MongoDB), truyền `ARIA2_RPC_SECRET` cho `aria-nox-nzb.sh`, ép password + bind `127.0.0.1` cho qBittorrent.
+- `pin` = HMAC-SHA256(`web_pin_secret`, `gid`) rút gọn 8 chữ số, so sánh constant-time ([@runtime_secrets.py](../runtime_secrets.py) `web_pin`).
   - `WEB_PINCODE = False` → pin nằm sẵn trong URL nút "Select Files".
   - `WEB_PINCODE = True` → URL không kèm pin, user bấm nút "Pincode" để bot gửi pin riêng.
 
@@ -483,9 +537,9 @@ stateDiagram-v2
 | `update_status_message` | `SetInterval(STATUS_UPDATE_INTERVAL)` mỗi chat | Sửa tin nhắn status |
 | `rss_monitor` | APScheduler, mỗi `RSS_DELAY` giây | Đọc feed, tạo task theo lệnh đã đăng ký |
 | `_qb_listener`, `_jd_listener`, `_nzb_listener` | Vòng `sleep(3)` khi có task của engine | Phát hiện xong / lỗi / stalled |
-| `/restart` | Sudo | Dừng daemon (`pkill`), chạy `update.py`, `os.execl` lại `python -m bot` |
+| `/restart` | Sudo | Dừng daemon (`pkill`), `os.execl` lại `python -m bot`. KHÔNG tự update code |
 
-- **CẦN FIX — `/restart` gọi sai đường dẫn.** [@restart.py](../bot/modules/restart.py) chạy `python3 update.py` ở cwd, file thật là [@scripts/update.py](../scripts/update.py) → bước cập nhật từ `UPSTREAM_REPO` không chạy, lỗi không được báo.
+- **Không thao tác git từ bot.** Đã bỏ tự update (`scripts/update.py`, key `UPSTREAM_*`) và nút push file private trong `/bsetting`. Cập nhật code bằng `git pull` thủ công.
 - **CẦN REVIEW — engine tắt vẫn có lệnh.** Mọi command `/qb*`, `/jd*`, `/nzb*` luôn đăng ký; [@aria-nox-nzb.sh](../aria-nox-nzb.sh) luôn khởi động cả 3 daemon dù `ENABLED_MODULES` tắt chúng.
 - `Config.ENABLED_MODULES` tồn tại nhưng không được code dùng — giá trị thật đọc từ `.env` / env var ([§4](#4-nạp-cấu-hình)).
 
@@ -497,6 +551,7 @@ stateDiagram-v2
 | `/root/.netrc` | Copy từ `.netrc` lúc khởi động |
 | `/JDownloader/cfg`, `/JDownloader/JDownloader.jar` | JDownloader |
 | `log.txt`, `.restartmsg` | Log, tin nhắn báo restart |
+| `.runtime_secrets.json` | Secret sinh lần đầu chạy ([§8](#8-endpoints--cổng-local)) |
 | `thumbnails/`, `rclone/`, `tokens/` | File của user, khôi phục từ MongoDB lúc khởi động |
 
 </details>
@@ -505,7 +560,6 @@ stateDiagram-v2
 
 | Marker | Vấn đề | Chi tiết |
 |---|---|---|
-| **CẦN FIX** | `/restart` chạy `update.py` sai đường dẫn | [§9](#9-vận-hành) |
 | **CẦN REVIEW** | Engine tắt vẫn đăng ký lệnh, daemon vẫn khởi động | [§9](#9-vận-hành) |
 | **CẦN XÁC NHẬN** | Chạy non-root → chuỗi `cp /root/.netrc && ./aria-nox-nzb.sh` dừng, daemon không chạy | [@README.md §2](../README.md#2-điều-kiện-tiên-quyết) |
 

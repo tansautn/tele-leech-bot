@@ -11,7 +11,7 @@ from tenacity import (
     retry_if_exception_type,
 )
 
-from .. import LOGGER, aria2_options
+from .. import LOGGER, RUNTIME_SECRETS, aria2_options
 
 
 def wrap_with_retry(obj, max_retries=3):
@@ -42,7 +42,10 @@ class TorrentManager:
         from .. import ENABLED_MODULES
         tasks = {}
         if "aria2c" in ENABLED_MODULES:
-            tasks["aria2"] = Aria2WebsocketClient.new("http://localhost:6800/jsonrpc")
+            tasks["aria2"] = Aria2WebsocketClient.new(
+                "http://localhost:6800/jsonrpc",
+                token=RUNTIME_SECRETS["aria2_rpc_secret"],
+            )
         if "qBit" in ENABLED_MODULES:
             tasks["qbit"] = create_client("http://localhost:8090/api/v2/")
         if tasks:

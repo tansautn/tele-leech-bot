@@ -15,7 +15,10 @@ from aioqbt.client import create_client
 from aiohttp.client_exceptions import ClientError
 from aioqbt.exc import AQError
 
+from runtime_secrets import load_runtime_secrets, verify_web_pin
 from web.nodes import extract_file_ids, make_tree
+
+RUNTIME_SECRETS = load_runtime_secrets()
 
 getLogger("httpx").setLevel(WARNING)
 getLogger("aiohttp").setLevel(WARNING)
@@ -24,7 +27,7 @@ aria2 = None
 qbittorrent = None
 sabnzbd_client = SabnzbdClient(
     host="http://localhost",
-    api_key="mltb",
+    api_key=RUNTIME_SECRETS["sabnzbd_api_key"],
     port="8070",
 )
 
@@ -32,7 +35,9 @@ sabnzbd_client = SabnzbdClient(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global aria2, qbittorrent
-    aria2 = Aria2HttpClient("http://localhost:6800/jsonrpc")
+    aria2 = Aria2HttpClient(
+        "http://localhost:6800/jsonrpc", token=RUNTIME_SECRETS["aria2_rpc_secret"]
+    )
     qbittorrent = await create_client("http://localhost:8090/api/v2/")
     yield
     await aria2.close()
@@ -121,8 +126,7 @@ async def handle_torrent(request: Request):
             }
         )
 
-    code = "".join([nbr for nbr in gid if nbr.isdigit()][:4])
-    if code != pin:
+    if not verify_web_pin(gid, pin, RUNTIME_SECRETS["web_pin_secret"]):
         return JSONResponse(
             {
                 "files": [],

@@ -98,5 +98,5 @@ async def get_packages_version():
         )
         last_commit = last_commit[0]
     else:
-        last_commit = "No UPSTREAM_REPO"
+        last_commit = "No git repo"
     commands["commit"] = last_commit

@@ -14,6 +14,7 @@ from natsort import natsorted
 
 from .. import (
     user_data,
+    sudo_users,
     multi_tags,
     LOGGER,
     task_dict_lock,
@@ -48,6 +49,14 @@ from .ext_utils.links_utils import (
     is_rclone_path,
     is_gdrive_link,
     is_telegram_link,
+    is_magnet,
+    is_url,
+)
+from .ext_utils.url_guard import check_user_url
+from .ext_utils.option_guard import (
+    filter_rclone_flags,
+    find_rclone_local_access,
+    get_rclone_exported_flags,
 )
 from .ext_utils.media_utils import (
     create_thumb,
@@ -136,6 +145,41 @@ class TaskConfig:
             "FORUM",
         ]
 
+    @property
+    def is_super_user(self) -> bool:
+        uid = self.user_id
+        return bool(
+            uid == Config.OWNER_ID
+            or uid in sudo_users
+            or user_data.get(uid, {}).get("SUDO", False)
+        )
+
+    async def guard_user_link(self) -> bool:
+        """URL guard (SSRF): every user link passes here before any handler or
+        downloader touches it. On reject: mention the user and stop the task.
+        Non-URL inputs (magnet, rclone path, GDrive id, local .torrent) pass through.
+        """
+        link = self.link
+        if (
+            not isinstance(link, str)
+            or not link
+            or is_magnet(link)
+            or is_rclone_path(link)
+            or is_gdrive_id(link)
+            or not is_url(link)
+        ):
+            return True
+        verdict = await check_user_url(link)
+        if verdict.ok:
+            self.link = verdict.url
+            return True
+        LOGGER.warning(f"Rejected link from {self.user_id}: {link} ({verdict.reason})")
+        await send_message(
+            self.message, f"{self.tag} Link rejected: {verdict.reason}"
+        )
+        await self.remove_from_same_dir()
+        return False
+
     def get_token_path(self, dest):
         if dest.startswith("mtp:"):
             return f"tokens/{self.user_id}.pickle"
@@ -160,6 +204,13 @@ class TaskConfig:
                 self.private_link = True
             if not await aiopath.exists(config_path):
                 raise ValueError(f"Rclone Config: {config_path} not Exists!")
+            if config_path != "rclone.conf" and not self.is_super_user:
+                async with aiopen(config_path, "r") as f:
+                    section = find_rclone_local_access(await f.read())
+                if section:
+                    raise ValueError(
+                        f"Rclone Config: remote '{section}' reaches the server disk, not allowed!"
+                    )
         elif (
             status == "dl"
             and is_gdrive_link(path)
@@ -197,6 +248,14 @@ class TaskConfig:
                 self.rc_flags = self.user_dict["RCLONE_FLAGS"]
             elif "RCLONE_FLAGS" not in self.user_dict and Config.RCLONE_FLAGS:
                 self.rc_flags = Config.RCLONE_FLAGS
+        if self.rc_flags:
+            self.rc_flags, rejected = filter_rclone_flags(
+                self.rc_flags, await get_rclone_exported_flags()
+            )
+            if rejected:
+                raise ValueError(
+                    f"Rclone flags not allowed: {', '.join(rejected)}"
+                )
         if self.link not in ["rcl", "gdl"]:
             if not self.is_jd:
                 if is_rclone_path(self.link):

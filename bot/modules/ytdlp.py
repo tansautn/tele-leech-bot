@@ -18,6 +18,7 @@ from ..helper.ext_utils.bot_utils import (
     safe_literal,
 )
 from ..helper.ext_utils.links_utils import is_url
+from ..helper.ext_utils.option_guard import filter_ytdlp_options
 from ..helper.ext_utils.status_utils import get_readable_file_size, get_readable_time
 from ..helper.listeners.task_listener import TaskListener
 from ..helper.mirror_leech_utils.download_utils.yt_dlp_download import YoutubeDLHelper
@@ -417,9 +418,21 @@ class YtDlp(TaskListener):
         await self.get_tag(text)
 
         opt = opt or self.user_dict.get("YT_DLP_OPTIONS") or Config.YT_DLP_OPTIONS
+        if opt:
+            opt, rejected = filter_ytdlp_options(opt)
+            if rejected:
+                await send_message(
+                    self.message,
+                    f"{self.tag} yt-dlp options not allowed: {', '.join(rejected)}",
+                )
+                await self.remove_from_same_dir()
+                return
 
         if not self.link and (reply_to := self.message.reply_to_message):
             self.link = reply_to.text.split("\n", 1)[0].strip()
+
+        if not await self.guard_user_link():
+            return
 
         if not is_url(self.link):
             await send_message(

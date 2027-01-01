@@ -4,7 +4,7 @@ from pyrogram.types import LinkPreviewOptions
 from re import match as re_match
 from time import time
 
-from ... import LOGGER, status_dict, task_dict_lock, intervals, DOWNLOAD_DIR
+from ... import LOGGER, status_dict, task_dict_lock, intervals, DOWNLOAD_DIR, auth_chats
 from ...core.config_manager import Config
 from ...core.mltb_client import TgClient
 from ..ext_utils.bot_utils import SetInterval
@@ -131,6 +131,21 @@ async def delete_status():
                 LOGGER.error(str(e))
 
 
+def is_tg_link_chat_allowed(chat_id, allowed_chats) -> bool:
+    """Telegram links are read only from chats listed in AUTHORIZED_CHATS (config/.env)."""
+    return chat_id in allowed_chats
+
+
+async def _resolve_tg_link_chat_id(chat):
+    if isinstance(chat, int):
+        return chat
+    client = TgClient.user or TgClient.bot
+    try:
+        return (await client.get_chat(chat)).id
+    except Exception as e:
+        raise TgLinkException(f"Cannot resolve chat {chat}: {e}") from e
+
+
 async def get_tg_link_message(link):
     message = None
     links = []
@@ -173,6 +188,12 @@ async def get_tg_link_message(link):
 
     if chat.isdigit():
         chat = int(chat) if private else int(f"-100{chat}")
+
+    chat_id = await _resolve_tg_link_chat_id(chat)
+    if not is_tg_link_chat_allowed(chat_id, auth_chats):
+        raise TgLinkException(
+            "This chat is not in AUTHORIZED_CHATS, the bot does not read it."
+        )
 
     if not private:
         try:

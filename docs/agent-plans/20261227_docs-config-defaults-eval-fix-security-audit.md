@@ -1,9 +1,9 @@
-# Plan — Docs, config defaults, eval fix, security audit
+# Plan — Docs, config defaults, eval fix, security audit, hardening
 
-***Một plan cho cả session 2026-12-27: (A) viết `README.md` + `docs/01-architecture.md`, (B) sửa lỗi nạp config, (C) bỏ `eval()` trên input không tin cậy, (D) security audit.***
+***Một plan cho cả chuỗi việc từ 2026-12-27: (A) viết `README.md` + `docs/01-architecture.md`, (B) sửa lỗi nạp config, (C) bỏ `eval()` trên input không tin cậy, (D) security audit, (E) hardening theo quyết định của Zuko (2026-12-31).***
 
 > [!NOTE]
-> Phần A đã xong và push ở branch `docs/readme-architecture`. Phần B–D nằm ở branch `fix/config-defaults-and-eval`.
+> Phần A đã merge vào `master` (PR #1). Phần B–D ở branch `fix/config-defaults-and-eval`. Phần E ở branch `fix/security-hardening` (tách từ B–D).
 
 ## A. Docs
 
@@ -119,3 +119,102 @@ graph LR
 - Phạm vi: code trong repo tại HEAD `fix/config-defaults-and-eval`. KHÔNG có quyền truy cập server zuko.pro → không audit cấu hình server thật.
 - Hạng mục: thực thi code (eval/exec/shell), command injection qua subprocess, phân quyền handler/callback, web selector, secrets/log, deploy scripts, dependency.
 - **Report KHÔNG commit vào repo** (repo public, bot đang chạy) — giao riêng cho Zuko.
+
+## E. Hardening theo quyết định của Zuko (2026-12-31)
+
+### E.1. Quyết định (đối chiếu report `security-audit-20261227.md`, giữ riêng ngoài repo)
+
+| Mục | Zuko quyết | Cách làm |
+|---|---|---|
+| S1 `userset tog` | Whitelist; key đặc biệt chỉ super user | `USER_TOGGLE_KEYS` cho mọi user, `AUTH`/`SUDO` chỉ khi `CustomFilters.sudo`; thêm filter `authorized` cho `^userset` |
+| S2 + S9 mật khẩu hardcode, pin web | Sinh lần đầu bot start, lưu file trong working directory, đọc lại lần sau; pin gộp chung | `runtime_secrets.py` → `.runtime_secrets.json` (0600, gitignored). qBit password, SABnzbd api/nzb key, aria2 `--rpc-secret`, secret ký pin. Bind daemon về `127.0.0.1` |
+| S4 + S6 option yt-dlp / rclone / aria2 | Whitelist theo option module thực sự export, còn lại reject | `option_guard.py`: allowed = option module export lúc chạy − nhóm nguy hiểm (chạy lệnh, đọc/ghi file tuỳ ý, đổi config). Không export → reject |
+| S7 push GitHub | Bỏ, không thao tác repo nào | Xoá nút + handler push trong `/bsetting` |
+| S8 link Telegram | Chỉ đọc chat trong `AUTHORIZED_CHATS` | Kiểm `chat_id in auth_chats` trong `get_tg_link_message()` cho mọi link |
+| S10 tự update | "No update" | Bỏ `python3 update.py` khỏi `/restart`, xoá `scripts/update.py`, bỏ key `UPSTREAM_*` |
+| S11 TLS | Giữ nguyên | — |
+| S5 SSRF | Mọi link user đi qua URL normalizer trước khi vào handler/listener; reject ngay tại đó và mention user | Repo chưa có normalizer → viết `url_guard.py`: chuẩn hoá URL, resolve DNS, reject host local/private/reserved. Gọi ở điểm đầu tiên xử lý link: `Mirror.new_event`, `YtDlp.new_event`, `Clone`, RSS feed. Thêm aria2 `--rpc-secret` làm lớp thứ hai |
+
+- Server không cài qBittorrent / SABnzbd / JDownloader (theo Zuko) → S2 thực tế không mở trên server, vẫn sửa code.
+
+### E.2. Luồng secret
+
+```mermaid
+sequenceDiagram
+    autonumber
+    box rgba(37,99,235,0.05) Bot process
+        participant B as bot/__init__.py
+        participant S as startup.py
+    end
+    box rgba(202,138,4,0.05) File
+        participant F as .runtime_secrets.json
+    end
+    box rgba(22,163,74,0.05) Daemon local
+        participant D as aria2c / qBit / SABnzbd
+        participant W as web.wserver
+    end
+    rect rgba(202,138,4,0.16)
+        Note over B,F: Lần đầu sinh, lần sau đọc lại
+        B->>F: load_runtime_secrets()
+        F-->>B: aria2, qBit, SABnzbd, pin secret
+    end
+    rect rgba(22,163,74,0.16)
+        Note over S,D: Khởi động daemon
+        S->>S: patch SABnzbd.ini [misc] api_key, host
+        S->>D: aria-nox-nzb.sh với ARIA2_RPC_SECRET
+        S->>D: qBit set_preferences(password, 127.0.0.1)
+    end
+    rect rgba(37,99,235,0.16)
+        Note over W,F: Web selector
+        W->>F: load_runtime_secrets()
+        W->>W: pin = HMAC(secret, gid), 8 chữ số
+    end
+```
+
+### E.3. URL guard (S5)
+
+```mermaid
+graph LR
+    U["Link từ user<br/>(lệnh, reply, -i, -b, RSS)"]
+    N["normalize_url()<br/>scheme, host IDNA, port"]
+    R["resolve DNS<br/>mọi IP"]
+    Q{"IP global?<br/>scheme hợp lệ?"}
+    OK["Handler / downloader<br/>(aria2, yt-dlp, direct)"]
+    X["Reject + mention user"]
+
+    %% 0-2 chuẩn hoá (blue)
+    U --> N
+    N --> R
+    R --> Q
+    %% 3 cho qua (green)
+    Q -- "có" --> OK
+    %% 4 từ chối (red)
+    Q -- "không" --> X
+
+    classDef core fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
+    classDef ok fill:#dcfce7,stroke:#15803d,color:#052e16
+    classDef bad fill:#fee2e2,stroke:#b91c1c,color:#450a0a
+    classDef user fill:#f1f5f9,stroke:#475569,color:#0f172a
+    class U user
+    class N,R,Q core
+    class OK ok
+    class X bad
+    linkStyle 0,1,2 stroke:#2563eb,stroke-width:2px
+    linkStyle 3 stroke:#16a34a,stroke-width:2px
+    linkStyle 4 stroke:#dc2626,stroke-width:2px
+```
+
+- Reject: `localhost`, `*.localhost`, IP loopback / private / link-local / reserved / multicast / unspecified (kể cả dạng `2130706433`, `0x7f.1`, `::ffff:127.0.0.1`), host không resolve được, scheme ngoài `http`, `https`, `ftp`, `rtmp(s)`, `rtsp`, `mms`.
+- Giới hạn còn lại: redirect hoặc DNS rebinding sau lúc kiểm tra vẫn có thể trỏ về local → aria2 `--rpc-secret` là lớp chặn thứ hai cho RPC.
+
+### E.4. Bước
+
+1. `runtime_secrets.py` (stdlib, không import `bot` để `web/` dùng được) + `.gitignore`.
+1. `bot/helper/ext_utils/url_guard.py`: `normalize_url()` + `check_user_url()` → `UrlVerdict(ok, url, reason)`.
+2. Wire secret: `bot/__init__.py`, `torrent_manager.py`, `startup.py`, `aria-nox-nzb.sh`, `qBittorrent.conf`, `web/wserver.py`, `bot_utils.bt_selection_buttons`.
+3. `bot/helper/ext_utils/option_guard.py`: yt-dlp, rclone, aria2, qBit, toggle key, rclone config `local`.
+4. Áp guard: `ytdlp.py`, `common.before_start` (rclone flags + config user), `bot_settings.edit_aria` / `edit_qbit` / `update_aria2_options`, `users_settings` (`tog`).
+5. S7 / S10: `bot_settings.py`, `restart.py`, `scripts/update.py`, `config.py`, `Config`.
+6. S8: `message_utils.get_tg_link_message`.
+7. Test: `tests/test_runtime_secrets.py`, `tests/test_option_guard.py`, `tests/test_tg_link_guard.py`.
+8. Docs: README, architecture, sổ lệch; report audit cập nhật trạng thái (ngoài repo).
